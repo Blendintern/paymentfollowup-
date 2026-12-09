@@ -1,0 +1,10 @@
+Vno,Date,Age,Account,Debit,AgeAmount,CreditPeriod,DueDate
+INV-1001,20-Oct-2026,50,Placeholder Customer A,"5,00,000","5,00,000",30,19-Nov-2026
+INV-1002,19-Nov-2026,20,Placeholder Customer B,"1,25,000","1,25,000",30,19-Dec-2026
+INV-1003,29-Nov-2026,10,Placeholder Customer C,"17,81,800","17,81,800",30,29-Dec-2026
+INV-1004,06-Dec-2026,3,Placeholder Customer D,"40,000","40,000",30,05-Jan-2027
+INV-1005,07-Dec-2026,2,Placeholder Customer A,"2,10,000","2,10,000",30,06-Jan-2027
+INV-1006,30-Oct-2026,40,Placeholder Customer E,"3,00,000","1,50,000",30,29-Nov-2026
+INV-1007,04-Dec-2026,5,Placeholder Customer F,"75,000","75,000",30,03-Jan-2027
+INV-1008,04-Nov-2026,35,Placeholder Customer G,"60,000","0",30,04-Dec-2026
+INV-1009,21-Nov-2026,18,Placeholder Customer H,"95,000","95,000",30,21-Dec-2026
