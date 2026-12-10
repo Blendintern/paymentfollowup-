@@ -95,7 +95,7 @@ calls in the build.
 ```
 src/               Apps Script source (push with clasp, or paste into the
                     Script Editor manually)
-  appsscript.json  Manifest: timezone + OAuth scopes (Sheets, Gmail, triggers)
+  appsscript.json  Manifest: timezone + OAuth scopes (Sheets, external request, triggers)
   Constants.gs     Sheet/column names in one place
   Utils.gs         Number/date/email parsing, settings + exclusions reader
   Setup.gs         One-time: builds every tab, formula and sample row
@@ -124,8 +124,8 @@ sample-data/
 ### 2. Initialize the sheet structure
 1. From the sheet, click **Payment Follow-up → Initialize Sheet Structure
    (first-time setup)**.
-2. Approve the Google permission prompts (this is also where Gmail send
-   access and Sheets access get authorized — see step 4).
+2. Approve the Google permission prompts for Sheets access (Outlook/Graph
+   access is a separate, non-Google setup — see step 4).
 3. This creates all eight tabs with headers, formulas, named ranges, and
    placeholder sample data: `Streamline Import`, `Customer Directory`,
    `Exclusions`, `Invoices`, `Follow-up Log`, `Templates`, `Settings`,
@@ -143,11 +143,55 @@ Open the `Settings` tab and fill in:
 - **Test Mode** / **Dry Run** — leave both `TRUE` until you've worked
   through the test plan below.
 
-### 4. Authorize Gmail and set up the daily trigger
-1. Click **Payment Follow-up → Create/Reset Daily Trigger** once. This both
-   triggers the OAuth consent screen (approve Gmail send + Sheets access)
-   and installs the time-based trigger at the hour from Settings.
-2. You can re-run this any time you change Send Time; it clears any
+### 4. Connect Outlook (Microsoft Graph)
+Emails are sent through Outlook / Microsoft 365, not Gmail — Apps Script has
+no native Outlook connector, so the script calls the Microsoft Graph
+`sendMail` API directly as an app-only (unattended) client. This needs a
+one-time Azure AD app registration:
+
+1. In the [Entra admin center](https://entra.microsoft.com) (or Azure
+   Portal → Microsoft Entra ID), go to **App registrations → New
+   registration**.
+   - Name: e.g. "Payment Follow-up Automation".
+   - Supported account types: **Accounts in this organizational directory
+     only (Single tenant)**.
+   - Redirect URI: leave blank.
+2. From the app's **Overview** page, note the **Application (client) ID**
+   and **Directory (tenant) ID**.
+3. Go to **Certificates & secrets → New client secret**. Copy the secret
+   **value** immediately — it's shown once.
+4. Go to **API permissions → Add a permission → Microsoft Graph →
+   Application permissions → Mail → `Mail.Send`**, add it, then click
+   **Grant admin consent** (needs a Global/Privileged Role Admin) so its
+   status shows "Granted".
+5. *(Recommended)* Scope the app down so it can only send as
+   `intern@blendgroup.in`, not any mailbox in the tenant, via an Exchange
+   Online **Application Access Policy** — ask whoever manages Exchange
+   Online to run:
+   ```powershell
+   New-ApplicationAccessPolicy -AppId <client-id> `
+     -PolicyScopeGroupId intern@blendgroup.in -AccessRight RestrictAccess `
+     -Description "Payment Follow-up automation - sendMail only"
+   ```
+6. Back in the Apps Script editor: **Project Settings (gear icon) → Script
+   Properties → Add script property**, and add all four:
+   | Property | Value |
+   |---|---|
+   | `MS_TENANT_ID` | Directory (tenant) ID from step 2 |
+   | `MS_CLIENT_ID` | Application (client) ID from step 2 |
+   | `MS_CLIENT_SECRET` | Client secret value from step 3 |
+   | `MS_SENDER_UPN` | `intern@blendgroup.in` |
+
+   These live only in the deployed Apps Script project — never in this repo
+   or in `clasp push` output.
+7. From the sheet, click **Payment Follow-up → Test Outlook Connection**. A
+   real email should land in `intern@blendgroup.in` within a few seconds;
+   if it fails, the alert shows the Graph error to fix (common causes:
+   admin consent not granted yet, or a typo in a Script Property).
+8. Click **Payment Follow-up → Create/Reset Daily Trigger** once. This
+   triggers the Google OAuth consent screen (approve Sheets + external
+   request access) and installs the time-based trigger at the hour from
+   Settings. Re-run it any time you change Send Time; it clears any
    previous trigger first so you never end up with duplicates.
 
 ### 5. Import your real data

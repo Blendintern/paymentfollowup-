@@ -2,7 +2,17 @@
  * EmailService.gs
  * Template rendering and the three kinds of email this project sends:
  * per-customer reminders, the daily team summary, and the escalation alert
- * to the escalation recipient (Priyanka Ma'am).
+ * to the escalation recipient (Priyanka Ma'am) — all delivered through
+ * Outlook / Microsoft 365 via the Microsoft Graph `sendMail` API, since
+ * Apps Script has no native Outlook connector.
+ *
+ * Requires three values in Script Properties (Project Settings > Script
+ * Properties in the Apps Script editor — never commit these to source):
+ *   MS_TENANT_ID     Azure AD / Entra directory (tenant) ID
+ *   MS_CLIENT_ID     App registration's Application (client) ID
+ *   MS_CLIENT_SECRET App registration's client secret value
+ *   MS_SENDER_UPN    Mailbox to send from, e.g. intern@blendgroup.in
+ * See README.md "Connect Outlook (Microsoft Graph)" for how to create these.
  */
 
 function getTemplates_() {
@@ -41,6 +51,75 @@ function renderTemplate_(template, data) {
 }
 
 /**
+ * Fetches an app-only Microsoft Graph access token via the OAuth2 client
+ * credentials flow. Cached in memory for the life of this script execution
+ * (Apps Script executions are short-lived, so there's no need to persist it
+ * across runs — each run just fetches its own token once, however many
+ * emails it sends).
+ */
+var graphTokenCache_ = null;
+
+function getGraphAccessToken_() {
+  if (graphTokenCache_) return graphTokenCache_;
+
+  var props = PropertiesService.getScriptProperties();
+  var tenantId = props.getProperty('MS_TENANT_ID');
+  var clientId = props.getProperty('MS_CLIENT_ID');
+  var clientSecret = props.getProperty('MS_CLIENT_SECRET');
+  if (!tenantId || !clientId || !clientSecret) {
+    throw new Error('Missing MS_TENANT_ID / MS_CLIENT_ID / MS_CLIENT_SECRET in Script Properties ' +
+      '(Apps Script editor > Project Settings > Script Properties). See README.md.');
+  }
+
+  var resp = UrlFetchApp.fetch('https://login.microsoftonline.com/' + tenantId + '/oauth2/v2.0/token', {
+    method: 'post',
+    payload: {
+      client_id: clientId,
+      client_secret: clientSecret,
+      scope: 'https://graph.microsoft.com/.default',
+      grant_type: 'client_credentials'
+    },
+    muteHttpExceptions: true
+  });
+
+  var json = JSON.parse(resp.getContentText());
+  if (resp.getResponseCode() !== 200) {
+    throw new Error('Failed to get Microsoft Graph access token (' + resp.getResponseCode() + '): ' +
+      (json.error_description || resp.getContentText()));
+  }
+  graphTokenCache_ = json.access_token;
+  return graphTokenCache_;
+}
+
+/** Sends one email via Microsoft Graph as MS_SENDER_UPN. Throws on failure. */
+function sendViaOutlook_(to, subject, body) {
+  var senderUpn = PropertiesService.getScriptProperties().getProperty('MS_SENDER_UPN');
+  if (!senderUpn) throw new Error('Missing MS_SENDER_UPN in Script Properties. See README.md.');
+
+  var resp = UrlFetchApp.fetch(
+    'https://graph.microsoft.com/v1.0/users/' + encodeURIComponent(senderUpn) + '/sendMail',
+    {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + getGraphAccessToken_() },
+      payload: JSON.stringify({
+        message: {
+          subject: subject,
+          body: { contentType: 'Text', content: body },
+          toRecipients: [{ emailAddress: { address: to } }]
+        },
+        saveToSentItems: true
+      }),
+      muteHttpExceptions: true
+    }
+  );
+
+  if (resp.getResponseCode() >= 300) {
+    throw new Error('Outlook send failed (' + resp.getResponseCode() + '): ' + resp.getContentText());
+  }
+}
+
+/**
  * Sends (or simulates) one customer reminder email.
  * @return {{subject:string, body:string, to:string}} what was/would be sent.
  */
@@ -55,7 +134,7 @@ function sendCustomerEmail_(opts) {
   }
 
   if (!opts.dryRun) {
-    GmailApp.sendEmail(to, subject, body);
+    sendViaOutlook_(to, subject, body);
   }
   return { subject: subject, body: body, to: to };
 }
@@ -109,7 +188,7 @@ function sendSummaryEmail_(teamEmail, summary, dryRun) {
     (summary.pendingApprovals.length ? ' - ' + summary.pendingApprovals.length + ' Stage 3 approval(s) needed' : '');
 
   if (!dryRun && teamEmail) {
-    GmailApp.sendEmail(teamEmail, subject, lines.join('\n'));
+    sendViaOutlook_(teamEmail, subject, lines.join('\n'));
   } else {
     Logger.log('[DRY RUN SUMMARY]\nSubject: ' + subject + '\n\n' + lines.join('\n'));
   }
@@ -145,8 +224,25 @@ function sendEscalationAlert_(escalationEmail, summary, dryRun, testMode, teamEm
   }
 
   if (!dryRun && to) {
-    GmailApp.sendEmail(to, subject, lines.join('\n'));
+    sendViaOutlook_(to, subject, lines.join('\n'));
   } else {
     Logger.log('[DRY RUN ESCALATION ALERT]\nSubject: ' + subject + '\n\n' + lines.join('\n'));
+  }
+}
+
+/**
+ * Menu-driven sanity check: fetches a Graph token and sends one real email
+ * to MS_SENDER_UPN itself, bypassing dry run/test mode entirely. Use this
+ * right after filling in Script Properties, before trusting the daily job.
+ */
+function testOutlookConnection() {
+  try {
+    var senderUpn = PropertiesService.getScriptProperties().getProperty('MS_SENDER_UPN');
+    sendViaOutlook_(senderUpn, 'Payment Follow-up: Outlook connection test',
+      'If you are reading this in ' + senderUpn + ', the Microsoft Graph connection is working.');
+    SpreadsheetApp.getUi().alert('Success - test email sent to ' + senderUpn + '.');
+  } catch (err) {
+    SpreadsheetApp.getUi().alert('Outlook connection test failed: ' + err.message);
+    throw err;
   }
 }

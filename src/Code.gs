@@ -19,6 +19,7 @@ function onOpen() {
     .addItem('Run Now (Live, per Settings tab)', 'runDailyFollowUp')
     .addSeparator()
     .addItem('Initialize Sheet Structure (first-time setup)', 'setupSpreadsheet')
+    .addItem('Test Outlook Connection', 'testOutlookConnection')
     .addItem('Create/Reset Daily Trigger', 'createDailyTrigger')
     .addToUi();
 }

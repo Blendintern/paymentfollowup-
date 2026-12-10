@@ -16,6 +16,15 @@ sample data seeded by **Initialize Sheet Structure**:
 | SI-G-CV-CDV-501 | 66 Metro Hardware | 5 | 22,000 | Missing email |
 | SI-G-BUR-7200 | 12 GreenField Agro | 60 | 2,10,000 | 2nd invoice, GreenField Agro |
 
+## Phase 0 — Outlook connection
+
+Before anything else: run **Payment Follow-up → Test Outlook Connection**
+and confirm a real email lands in `intern@blendgroup.in` within a few
+seconds. This bypasses Dry Run and Test Mode entirely, so a failure here
+means a Script Properties value is missing/wrong or admin consent hasn't
+been granted yet — fix it before moving on, since every phase below depends
+on it.
+
 ## Phase 1 — Dry run
 
 Goal: confirm the stage logic, grouping, exclusions and escalation routing
