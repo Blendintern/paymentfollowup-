@@ -1,7 +1,8 @@
 /**
  * EmailService.gs
- * Template rendering and the two kinds of email this project sends:
- * per-customer reminders and the daily team summary.
+ * Template rendering and the three kinds of email this project sends:
+ * per-customer reminders, the daily team summary, and the escalation alert
+ * to the escalation recipient (Priyanka Ma'am).
  */
 
 function getTemplates_() {
@@ -32,7 +33,9 @@ function renderTemplate_(template, data) {
       .replace(/{{\s*InvoiceList\s*}}/g, data.invoiceListText)
       .replace(/{{\s*TotalOutstanding\s*}}/g, formatMoney(data.totalOutstanding))
       .replace(/{{\s*SenderName\s*}}/g, data.senderName)
-      .replace(/{{\s*InvoiceCount\s*}}/g, data.invoiceCount);
+      .replace(/{{\s*InvoiceCount\s*}}/g, data.invoiceCount)
+      .replace(/{{\s*Executive\s*}}/g, data.executive || '')
+      .replace(/{{\s*Unit\s*}}/g, data.unit || '');
   }
   return { subject: fill(template.subject), body: fill(template.body) };
 }
@@ -76,6 +79,12 @@ function sendSummaryEmail_(teamEmail, summary, dryRun) {
   });
   lines.push('');
 
+  lines.push('Excluded accounts/invoices skipped (see Exclusions tab): ' + summary.excluded.length);
+  summary.excluded.forEach(function (x) {
+    lines.push('  - ' + x.invoiceNo + ' / ' + x.customer + ' (Rs. ' + formatMoney(x.amount) + ')');
+  });
+  lines.push('');
+
   lines.push('Disputed invoices excluded from reminders: ' + summary.disputed.length);
   summary.disputed.forEach(function (d) {
     lines.push('  - ' + d.invoiceNo + ' / ' + d.customer + ' (Rs. ' + formatMoney(d.amount) + ')');
@@ -103,5 +112,41 @@ function sendSummaryEmail_(teamEmail, summary, dryRun) {
     GmailApp.sendEmail(teamEmail, subject, lines.join('\n'));
   } else {
     Logger.log('[DRY RUN SUMMARY]\nSubject: ' + subject + '\n\n' + lines.join('\n'));
+  }
+}
+
+/**
+ * A separate, short alert for Stage 3 escalations and high-value overdue
+ * balances, sent to the escalation recipient (Priyanka Ma'am) — distinct
+ * from the daily summary so it doesn't get lost in routine reminder counts.
+ * Only fires when summary.escalations has at least one item for this run.
+ */
+function sendEscalationAlert_(escalationEmail, summary, dryRun, testMode, teamEmail) {
+  var lines = [];
+  lines.push('Escalation alert - ' + formatDate(new Date()));
+  lines.push(summary.dryRun ? '(DRY RUN - nothing was actually sent)' : '');
+  lines.push('');
+  lines.push(summary.escalations.length + ' item(s) need attention:');
+  summary.escalations.forEach(function (e) {
+    lines.push('  - ' + e.customer + ': ' + e.reason + ' (' + e.invoiceCount +
+      ' invoice(s), Rs. ' + formatMoney(e.totalOutstanding) + ')');
+  });
+  lines.push('');
+  lines.push('Stage 3 items are held in "Pending Approvals" and will not be emailed to the ' +
+    'customer until someone ticks Approve there.');
+
+  var subject = (summary.dryRun ? '[DRY RUN] ' : '') + 'Payment Follow-up: ' +
+    summary.escalations.length + ' escalation(s) need review - ' + formatDate(new Date());
+
+  var to = escalationEmail;
+  if (testMode) {
+    subject = '[TEST - would go to ' + escalationEmail + '] ' + subject;
+    to = teamEmail;
+  }
+
+  if (!dryRun && to) {
+    GmailApp.sendEmail(to, subject, lines.join('\n'));
+  } else {
+    Logger.log('[DRY RUN ESCALATION ALERT]\nSubject: ' + subject + '\n\n' + lines.join('\n'));
   }
 }

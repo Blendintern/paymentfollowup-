@@ -14,6 +14,7 @@ function setupSpreadsheet() {
   setupSettingsTab_(ss);
   setupStreamlineImportTab_(ss);
   setupCustomerDirectoryTab_(ss);
+  setupExclusionsTab_(ss);
   setupInvoicesTab_(ss);
   setupFollowUpLogTab_(ss);
   setupTemplatesTab_(ss);
@@ -26,9 +27,16 @@ function setupSpreadsheet() {
   }
 
   SpreadsheetApp.getUi().alert(
-    'Setup complete. Review the "Settings" tab, fill in your team email, ' +
-    'then paste a Streamline export into "Streamline Import".'
+    'Setup complete. Review the "Settings" tab, fill in your team and ' +
+    'escalation email, then paste a Streamline export into "Streamline Import".'
   );
+}
+
+/** Adds `days` (may be negative) to today and returns a Date. */
+function addDays_(days) {
+  var d = new Date();
+  d.setDate(d.getDate() + days);
+  return d;
 }
 
 function setupStreamlineImportTab_(ss) {
@@ -40,32 +48,49 @@ function setupStreamlineImportTab_(ss) {
   sheet.getRange(1, 1, 1, IMPORT_HEADERS.length).setValues([IMPORT_HEADERS]).setFontWeight('bold');
   sheet.setFrozenRows(1);
 
-  // Sample rows mimicking the "On Account Receivables Detailed with Ageing"
-  // export, including Indian digit-grouped text amounts. Dates are relative
-  // to today so the demo always shows a realistic overdue spread.
-  var today = new Date();
-  function d(daysAgo) {
-    var dt = new Date(today);
-    dt.setDate(dt.getDate() - daysAgo);
-    return dt;
+  // Sample rows mimicking the real "On Account Receivables Detailed with
+  // Ageing" export columns and formatting (Indian digit-grouped text
+  // amounts with trailing .000, DD-MM-YYYY-style dates). Each row is built
+  // from the overdue-days figure it's meant to demonstrate, so the demo
+  // stays internally consistent as "today" moves.
+  function bucket(amt, overDueDays) {
+    // Puts the full amount in whichever ageing bucket it belongs in; this
+    // mirrors what Streamline shows but isn't read by the script.
+    if (overDueDays <= 0) return ['0.000', '0.000', '0.000', '0.000', '0.000'];
+    if (overDueDays <= 30) return [amt, '0.000', '0.000', '0.000', '0.000'];
+    if (overDueDays <= 45) return ['0.000', amt, '0.000', '0.000', '0.000'];
+    if (overDueDays <= 90) return ['0.000', '0.000', amt, '0.000', '0.000'];
+    if (overDueDays <= 360) return ['0.000', '0.000', '0.000', amt, '0.000'];
+    return ['0.000', '0.000', '0.000', '0.000', amt];
   }
+
+  function row(sNo, vno, account, executive, unit, creditPeriod, overDueDays, overDueAmt, ledgerBalance) {
+    var dueDate = addDays_(-overDueDays);
+    var invoiceDate = new Date(dueDate);
+    invoiceDate.setDate(invoiceDate.getDate() - creditPeriod);
+    var amtText = overDueAmt > 0 ? formatMoney(overDueAmt) + '.000' : '0.000';
+    var ledgerText = formatMoney(ledgerBalance) + '.000';
+    var debitText = formatMoney(Math.max(overDueAmt, ledgerBalance)) + '.000';
+    return [sNo, vno, invoiceDate, overDueDays, account, debitText, amtText]
+      .concat(bucket(amtText, overDueDays))
+      .concat([creditPeriod + '.000', creditPeriod, dueDate, overDueDays, amtText, ledgerText, executive, unit]);
+  }
+
   var rows = [
-    ['INV-1001', d(50), 50, 'Placeholder Customer A', '5,00,000', '5,00,000', 30, d(50 - 30)],
-    ['INV-1002', d(20), 20, 'Placeholder Customer B', '1,25,000', '1,25,000', 30, d(20 - 30)],
-    ['INV-1003', d(10), 10, 'Placeholder Customer C', '17,81,800', '17,81,800', 30, d(10 - 30)],
-    ['INV-1004', d(3), 3, 'Placeholder Customer D', '40,000', '40,000', 30, d(3 - 30)],
-    ['INV-1005', d(2), 2, 'Placeholder Customer A', '2,10,000', '2,10,000', 30, d(2 - 30)],
-    ['INV-1006', d(40), 40, 'Placeholder Customer E', '3,00,000', '1,50,000', 30, d(40 - 30)], // partially paid
-    ['INV-1007', d(5), 5, 'Placeholder Customer F', '75,000', '75,000', 30, d(5 - 30)],
-    ['INV-1008', d(35), 35, 'Placeholder Customer G', '60,000', '0', 30, d(35 - 30)], // fully paid
-    ['INV-1009', d(18), 18, 'Placeholder Customer H', '95,000', '95,000', 30, d(18 - 30)] // will be marked Disputed
+    row(1, 'SI-G-CV-CDV-398', '98 Latro Irrigation Systems', 'Nand Kumar', 'Unit-4', 30, 68, 426000, 426000), // Stage 3 + high value
+    row(2, 'SI-G-BUR-4965', '47 Latro Irrigation Systems', 'Nand Kumar', 'Unit-4', 30, 9, 42380, 48720), // Stage 2
+    row(3, 'SI-G-BUR-6042', '12 GreenField Agro', 'Priya Shah', 'Unit-3', 30, 2, 18500, 18500), // Stage 1
+    row(4, 'SI-G-CV-CDV-410', '98 Latro Irrigation Systems', 'Nand Kumar', 'Unit-4', 30, -26, 0, 64000), // Not yet due (second invoice, same customer as row 1)
+    row(5, 'SI-G-CV-CDV-420', '55 BlueWave Textiles', 'Priya Shah', 'Unit-3', 30, 40, 0, 0), // Fully paid
+    row(6, 'SI-G-BUR-7000', '30 Orchid Hospitality', 'Nand Kumar', 'Unit-4', 30, 20, 95000, 95000), // Mark Disputed manually
+    row(7, 'SI-G-BUR-7100', '21 Silverline Foods', 'Priya Shah', 'Unit-3', 30, 25, 60000, 60000), // Listed in Exclusions tab
+    row(8, 'SI-G-CV-CDV-501', '66 Metro Hardware', 'Nand Kumar', 'Unit-4', 30, 5, 22000, 22000), // Missing email -> Needs attention
+    row(9, 'SI-G-BUR-7200', '12 GreenField Agro', 'Priya Shah', 'Unit-3', 30, 60, 210000, 210000) // Second invoice for GreenField Agro -> backlog rule
   ];
-  // DueDate column above is already a real Date; the real export gives you
-  // Date + CreditPeriod and lets you compute DueDate, but we fill it directly
-  // here since it's just sample data.
+
   sheet.getRange(2, 1, rows.length, IMPORT_HEADERS.length).setValues(rows);
-  sheet.getRange(2, 2, rows.length, 1).setNumberFormat('dd-mmm-yyyy');
-  sheet.getRange(2, 8, rows.length, 1).setNumberFormat('dd-mmm-yyyy');
+  sheet.getRange(2, 3, rows.length, 1).setNumberFormat('dd-mmm-yyyy'); // Date
+  sheet.getRange(2, 15, rows.length, 1).setNumberFormat('dd-mmm-yyyy'); // DueDate
   sheet.autoResizeColumns(1, IMPORT_HEADERS.length);
 }
 
@@ -76,18 +101,41 @@ function setupCustomerDirectoryTab_(ss) {
 
   sheet.getRange(1, 1, 1, DIRECTORY_HEADERS.length).setValues([DIRECTORY_HEADERS]).setFontWeight('bold');
   sheet.setFrozenRows(1);
+  // Keyed on the exact "Account" text from the Streamline export (leading
+  // code + name). Paste new rows here as new accounts appear — see README.
   var rows = [
-    ['Placeholder Customer A', 'customerA@example.com'],
-    ['Placeholder Customer B', 'customerB@example.com'],
-    ['Placeholder Customer C', 'customerC@example.com'],
-    ['Placeholder Customer D', 'customerD@example.com'],
-    ['Placeholder Customer E', 'customerE@example.com'],
-    ['Placeholder Customer F', ''], // intentionally blank -> exercises "Needs attention"
-    ['Placeholder Customer G', 'customerG@example.com'],
-    ['Placeholder Customer H', 'customerH@example.com']
+    ['98 Latro Irrigation Systems', 'accounts@latroirrigation.example'],
+    ['47 Latro Irrigation Systems', 'accounts@latroirrigation.example'],
+    ['12 GreenField Agro', 'billing@greenfieldagro.example'],
+    ['55 BlueWave Textiles', 'finance@bluewavetextiles.example'],
+    ['30 Orchid Hospitality', 'accounts@orchidhospitality.example'],
+    ['21 Silverline Foods', 'payables@silverlinefoods.example']
+    // '66 Metro Hardware' intentionally omitted -> exercises "Needs attention".
   ];
   sheet.getRange(2, 1, rows.length, DIRECTORY_HEADERS.length).setValues(rows);
   sheet.autoResizeColumns(1, DIRECTORY_HEADERS.length);
+}
+
+/**
+ * Accounts or specific invoice numbers listed here are skipped entirely —
+ * no reminder, no escalation, no stage — regardless of how overdue they are.
+ * This is independent of marking an invoice "Disputed" in the Invoices tab:
+ * Disputed is a per-invoice accounting call made inline; Exclusions is for
+ * accounts/invoices someone has deliberately pulled out of the automation
+ * (e.g. under legal review, VIP handled manually, known data error).
+ */
+function setupExclusionsTab_(ss) {
+  var sheet = ss.getSheetByName(SHEET.EXCLUSIONS);
+  if (!sheet) sheet = ss.insertSheet(SHEET.EXCLUSIONS);
+  if (sheet.getLastRow() > 0) return;
+
+  sheet.getRange(1, 1, 1, EXCLUSION_HEADERS.length).setValues([EXCLUSION_HEADERS]).setFontWeight('bold');
+  sheet.setFrozenRows(1);
+  var rows = [
+    ['SI-G-BUR-7100', 'Under manual payment-plan review', 'Setup Sample', new Date()]
+  ];
+  sheet.getRange(2, 1, rows.length, EXCLUSION_HEADERS.length).setValues(rows);
+  sheet.autoResizeColumns(1, EXCLUSION_HEADERS.length);
 }
 
 function setupInvoicesTab_(ss) {
@@ -99,19 +147,25 @@ function setupInvoicesTab_(ss) {
   sheet.setFrozenRows(1);
 
   var importRows = 9; // keep in sync with setupStreamlineImportTab_
+  var IMP = SHEET.IMPORT;
   var formulas = [];
   for (var i = 0; i < importRows; i++) {
     var r = i + 2; // sheet row, both tabs are aligned 1:1 for this demo
+    var overdueAmtExpr = "IFERROR(VALUE(SUBSTITUTE('" + IMP + "'!Q" + r + ",\",\",\"\")),'" + IMP + "'!Q" + r + ")";
+    var ledgerExpr = "IFERROR(VALUE(SUBSTITUTE('" + IMP + "'!R" + r + ",\",\",\"\")),'" + IMP + "'!R" + r + ")";
     formulas.push([
-      "='" + SHEET.IMPORT + "'!A" + r, // Invoice No <- Vno
-      "='" + SHEET.IMPORT + "'!D" + r, // Customer <- Account
+      "='" + IMP + "'!B" + r, // Invoice No <- Vno
+      "='" + IMP + "'!E" + r, // Customer <- Account
       "=IFERROR(VLOOKUP(B" + r + ",'" + SHEET.DIRECTORY + "'!A:B,2,FALSE),\"\")", // Customer Email
-      "='" + SHEET.IMPORT + "'!B" + r, // Invoice Date <- Date
-      "='" + SHEET.IMPORT + "'!H" + r, // Due Date <- DueDate
-      "=IFERROR(VALUE(SUBSTITUTE('" + SHEET.IMPORT + "'!F" + r + ",\",\",\"\")),'" + SHEET.IMPORT + "'!F" + r + ")", // Outstanding Amount <- AgeAmount, comma-stripped
-      "=IF(F" + r + "<=0,\"Paid\",IF(F" + r + "<IFERROR(VALUE(SUBSTITUTE('" + SHEET.IMPORT + "'!E" + r + ",\",\",\"\")),'" + SHEET.IMPORT + "'!E" + r + "),\"Partial\",\"Unpaid\"))", // Status (suggested; overwrite manually for Disputed)
-      "=IF(E" + r + "=\"\",\"\",TODAY()-E" + r + ")", // Days Overdue
-      "=IF(OR(F" + r + "<=0,G" + r + "=\"Paid\",G" + r + "=\"Disputed\"),0,IF(H" + r + ">=Stage3Threshold,3,IF(H" + r + ">=Stage2Threshold,2,IF(H" + r + ">=Stage1Threshold,1,0))))", // Stage (raw, by age)
+      "='" + IMP + "'!C" + r, // Invoice Date <- Date
+      "='" + IMP + "'!O" + r, // Due Date <- DueDate
+      "=" + overdueAmtExpr, // Outstanding Amount <- OverDueAmt, comma-stripped
+      "=" + ledgerExpr, // Ledger Balance <- LedgerBalance, comma-stripped
+      "=IF(I" + r + "<=0,\"Not Due\",IF(F" + r + "<=0,\"Paid\",\"Unpaid\"))", // Status (suggested; overwrite manually for Disputed)
+      "='" + IMP + "'!P" + r, // Days Overdue <- OverDueDays, used as-is from the report
+      "=IF(OR(H" + r + "=\"Paid\",H" + r + "=\"Not Due\",H" + r + "=\"Disputed\"),0,IF(I" + r + ">=Stage3Threshold,3,IF(I" + r + ">=Stage2Threshold,2,IF(I" + r + ">=Stage1Threshold,1,0))))", // Stage (raw, by age)
+      "='" + IMP + "'!S" + r, // Executive
+      "='" + IMP + "'!T" + r, // Unit
       '', // Last Reminder Date - script-maintained
       '', // Last Reminder Stage - script-maintained
       0   // Reminder Count - script-maintained
@@ -119,17 +173,17 @@ function setupInvoicesTab_(ss) {
   }
   sheet.getRange(2, 1, formulas.length, INVOICE_HEADERS.length).setValues(formulas);
   sheet.getRange(2, 4, formulas.length, 2).setNumberFormat('dd-mmm-yyyy'); // Invoice/Due Date
-  sheet.getRange(2, 10, formulas.length, 1).setNumberFormat('dd-mmm-yyyy'); // Last Reminder Date
-  sheet.getRange(2, 6, formulas.length, 1).setNumberFormat('#,##,##0'); // Outstanding Amount, Indian grouping
+  sheet.getRange(2, 13, formulas.length, 1).setNumberFormat('dd-mmm-yyyy'); // Last Reminder Date
+  sheet.getRange(2, 6, formulas.length, 2).setNumberFormat('#,##,##0'); // Outstanding Amount, Ledger Balance
 
-  // Mark row 9 (INV-1009, Placeholder Customer H) as Disputed to demonstrate
-  // that path — this overwrites the suggested-Status formula with a static
-  // value, exactly like an accountant would in normal use.
-  sheet.getRange(9, INVOICE_COLS.STATUS).setValue('Disputed');
+  // Mark row 7 (INV SI-G-BUR-7000, Orchid Hospitality) as Disputed to
+  // demonstrate that path — this overwrites the suggested-Status formula
+  // with a static value, exactly like an accountant would in normal use.
+  sheet.getRange(7, INVOICE_COLS.STATUS).setValue('Disputed');
 
-  // Data validation dropdown for Status so it's easy to set Disputed/Partial manually.
+  // Data validation dropdown for Status so it's easy to set Disputed manually.
   var rule = SpreadsheetApp.newDataValidation()
-    .requireValueInList(['Unpaid', 'Partial', 'Paid', 'Disputed'], true)
+    .requireValueInList(['Unpaid', 'Not Due', 'Paid', 'Disputed'], true)
     .setAllowInvalid(true)
     .build();
   sheet.getRange(2, INVOICE_COLS.STATUS, 500).setDataValidation(rule);
@@ -177,7 +231,7 @@ function setupTemplatesTab_(ss) {
       'reference with us for our records. Otherwise, we would appreciate settlement at your ' +
       'earliest convenience.\n\n' +
       'Please reach out if you have any questions regarding these invoices.\n\n' +
-      'Regards,\n{{SenderName}}'],
+      'Regards,\n{{SenderName}}\n{{Executive}} - {{Unit}}'],
     [2, 'Follow-up: Overdue Invoice(s) - {{CustomerName}}',
       'Dear {{CustomerName}},\n\n' +
       'We are following up on our earlier reminder regarding the following invoice(s), which ' +
@@ -186,7 +240,7 @@ function setupTemplatesTab_(ss) {
       'Total outstanding: Rs. {{TotalOutstanding}}\n\n' +
       'Kindly arrange payment at the earliest, or let us know if there is a concern we should be ' +
       'aware of so we can resolve it together.\n\n' +
-      'Regards,\n{{SenderName}}'],
+      'Regards,\n{{SenderName}}\n{{Executive}} - {{Unit}}'],
     [3, 'Final Notice: Overdue Invoice(s) Require Immediate Attention - {{CustomerName}}',
       'Dear {{CustomerName}},\n\n' +
       'Despite previous reminders, the following invoice(s) remain unpaid and are now significantly ' +
@@ -196,7 +250,7 @@ function setupTemplatesTab_(ss) {
       'This is a final notice. Please settle the outstanding amount within 7 days to avoid further ' +
       'action. If you are experiencing difficulty or dispute any of these invoices, please contact ' +
       'us immediately so we can discuss this.\n\n' +
-      'Regards,\n{{SenderName}}']
+      'Regards,\n{{SenderName}}\n{{Executive}} - {{Unit}}']
   ];
   sheet.getRange(2, 1, rows.length, 3).setValues(rows);
   sheet.getRange(2, 3, rows.length, 1).setWrap(true);
@@ -213,10 +267,12 @@ function setupSettingsTab_(ss) {
   sheet.setFrozenRows(1);
   var rows = [
     [SETTINGS_KEYS.TEAM_EMAIL, 'accounts-team@example.com'],
+    [SETTINGS_KEYS.ESCALATION_EMAIL, 'priyanka@example.com'],
     [SETTINGS_KEYS.SEND_TIME, '09:00'],
     [SETTINGS_KEYS.STAGE1_THRESHOLD, 1],
-    [SETTINGS_KEYS.STAGE2_THRESHOLD, 7],
+    [SETTINGS_KEYS.STAGE2_THRESHOLD, 4],
     [SETTINGS_KEYS.STAGE3_THRESHOLD, 15],
+    [SETTINGS_KEYS.HIGH_VALUE_THRESHOLD, 200000],
     [SETTINGS_KEYS.REPEAT_INTERVAL, 7],
     [SETTINGS_KEYS.TEST_MODE, 'TRUE'],
     [SETTINGS_KEYS.DRY_RUN, 'TRUE'],
@@ -226,8 +282,8 @@ function setupSettingsTab_(ss) {
   sheet.autoResizeColumns(1, 2);
 
   // Named ranges so the Invoices tab formulas stay readable (Stage1Threshold
-  // instead of Settings!$B$3).
-  ss.setNamedRange('Stage1Threshold', sheet.getRange('B3'));
-  ss.setNamedRange('Stage2Threshold', sheet.getRange('B4'));
-  ss.setNamedRange('Stage3Threshold', sheet.getRange('B5'));
+  // instead of Settings!$B$5).
+  ss.setNamedRange('Stage1Threshold', sheet.getRange('B5'));
+  ss.setNamedRange('Stage2Threshold', sheet.getRange('B6'));
+  ss.setNamedRange('Stage3Threshold', sheet.getRange('B7'));
 }

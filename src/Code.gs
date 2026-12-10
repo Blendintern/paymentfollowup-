@@ -7,8 +7,10 @@
  *   2. Read Invoices, group by customer, work out who is due a reminder today.
  *   3. Send Stage 1/2 reminders directly. Queue Stage 3 for approval instead
  *      of sending it (see ASSUMPTIONS in README.md).
- *   4. Write the Follow-up Log rows and update the Invoices tracking columns.
- *   5. Email the team a daily summary.
+ *   4. Write the Follow-up Log rows and update the Invoices tab tracking
+ *      columns.
+ *   5. Email the team a daily summary, and separately alert the escalation
+ *      recipient (Priyanka Ma'am) about anything Stage 3 or high-value.
  */
 
 function onOpen() {
@@ -41,8 +43,11 @@ function runDailyFollowUp(opts) {
     testMode: testMode,
     sent: [],
     pendingApprovals: [],
+    escalations: [], // new Stage 3 queues + high-value items raised this run
+    excluded: [],
     disputed: [],
     needsAttention: [],
+    closedAsPaid: [],
     errors: []
   };
 
@@ -55,6 +60,9 @@ function runDailyFollowUp(opts) {
   }
 
   sendSummaryEmail_(settings.teamEmail, summary, dryRun);
+  if (summary.escalations.length) {
+    sendEscalationAlert_(settings.escalationEmail, summary, dryRun, testMode, settings.teamEmail);
+  }
   return summary;
 }
 
@@ -66,19 +74,28 @@ function runDailyFollowUp(opts) {
 function processReminders_(settings, dryRun, testMode, summary) {
   var invSheet = getOrCreateSheet_(SHEET.INVOICES);
   var rows = readSheetAsObjects(invSheet);
+  var exclusions = readExclusionSet_();
   var today = new Date();
 
-  var groups = {}; // customer name -> { rows: [...] }
+  var groups = {}; // customer name -> [rows]
   rows.forEach(function (row) {
     var status = String(row['Status'] || '').trim();
     var amount = parseIndianNumber(row['Outstanding Amount']);
     var customer = String(row['Customer'] || '').trim();
+    var invoiceNo = String(row['Invoice No'] || '').trim();
     if (!customer) return;
 
-    if (status === STATUS.PAID || amount <= 0) return; // nothing owed, skip silently
+    if (exclusions[invoiceNo] || exclusions[customer]) {
+      if (amount > 0 && Number(row['Days Overdue']) > 0) {
+        summary.excluded.push({ invoiceNo: invoiceNo, customer: customer, amount: amount });
+      }
+      return;
+    }
+
+    if (status === STATUS.PAID || status === STATUS.NOT_DUE || amount <= 0) return; // nothing owed yet, skip silently
 
     if (status === STATUS.DISPUTED) {
-      summary.disputed.push({ invoiceNo: row['Invoice No'], customer: customer, amount: amount });
+      summary.disputed.push({ invoiceNo: invoiceNo, customer: customer, amount: amount });
       return;
     }
 
@@ -115,7 +132,10 @@ function handleCustomer_(customer, invoiceRows, settings, dryRun, testMode, toda
       dueDate: toDateOrNull(row['Due Date']),
       daysOverdue: Number(row['Days Overdue']) || 0,
       amount: parseIndianNumber(row['Outstanding Amount']),
+      ledgerBalance: parseIndianNumber(row['Ledger Balance']),
       rawStage: Number(row['Stage']) || 0,
+      executive: String(row['Executive'] || '').trim(),
+      unit: String(row['Unit'] || '').trim(),
       lastReminderDate: toDateOrNull(row['Last Reminder Date']),
       lastReminderStage: Number(row['Last Reminder Stage']) || 0,
       reminderCount: Number(row['Reminder Count']) || 0
@@ -156,11 +176,16 @@ function handleCustomer_(customer, invoiceRows, settings, dryRun, testMode, toda
     invoiceListText: buildInvoiceListText_(invoices),
     totalOutstanding: totalOutstanding,
     senderName: settings.senderName,
-    invoiceCount: invoices.length
+    invoiceCount: invoices.length,
+    executive: distinctJoin_(invoices.map(function (i) { return i.executive; })),
+    unit: distinctJoin_(invoices.map(function (i) { return i.unit; }))
   });
+
+  var isHighValue = totalOutstanding >= settings.highValueThreshold;
 
   if (stageToSend === 3) {
     queueForApproval_(customer, email, invoices, totalOutstanding, summary);
+    summary.escalations.push({ customer: customer, stage: 3, invoiceCount: invoices.length, totalOutstanding: totalOutstanding, reason: 'Stage 3 — queued for approval' });
     return;
   }
 
@@ -179,6 +204,20 @@ function handleCustomer_(customer, invoiceRows, settings, dryRun, testMode, toda
     customer: customer, stage: stageToSend, to: result.to,
     invoiceCount: invoices.length, totalOutstanding: totalOutstanding
   });
+
+  if (isHighValue) {
+    summary.escalations.push({ customer: customer, stage: stageToSend, invoiceCount: invoices.length, totalOutstanding: totalOutstanding, reason: 'High-value overdue balance (Rs. ' + formatMoney(totalOutstanding) + ')' });
+  }
+}
+
+/** Joins unique, non-blank values with ", " (e.g. multiple executives on one customer's invoices). */
+function distinctJoin_(values) {
+  var seen = {}, out = [];
+  values.forEach(function (v) {
+    v = String(v || '').trim();
+    if (v && !seen[v]) { seen[v] = true; out.push(v); }
+  });
+  return out.join(', ');
 }
 
 /** Writes Follow-up Log rows (one per invoice) and updates the Invoices tab tracking columns. */
@@ -191,7 +230,8 @@ function recordReminderSent_(customer, invoices, stage, to, sentDate, dryRun) {
 
   invoices.forEach(function (inv) {
     logSheet.appendRow([
-      new Date(), inv.invoiceNo, customer, to, stage, templateName, inv.amount, 'script', ''
+      new Date(), inv.invoiceNo, customer, to, stage, templateName, inv.amount,
+      inv.executive || '', inv.unit || '', 'script', ''
     ]);
     invSheet.getRange(inv.rowNum, INVOICE_COLS.LAST_REMINDER_DATE).setValue(sentDate);
     invSheet.getRange(inv.rowNum, INVOICE_COLS.LAST_REMINDER_STAGE).setValue(stage);
@@ -240,13 +280,17 @@ function processApprovedEscalations_(settings, dryRun, testMode, summary) {
         return {
           rowNum: r.rowNum, invoiceNo: r['Invoice No'], dueDate: toDateOrNull(r['Due Date']),
           daysOverdue: Number(r['Days Overdue']) || 0, amount: parseIndianNumber(r['Outstanding Amount']),
+          ledgerBalance: parseIndianNumber(r['Ledger Balance']),
+          executive: String(r['Executive'] || '').trim(), unit: String(r['Unit'] || '').trim(),
           reminderCount: Number(r['Reminder Count']) || 0
         };
       });
       var totalOutstanding = invoices.reduce(function (s, i) { return s + i.amount; }, 0);
       var rendered = renderTemplate_(templates[3], {
         customerName: customer, invoiceListText: buildInvoiceListText_(invoices),
-        totalOutstanding: totalOutstanding, senderName: settings.senderName, invoiceCount: invoices.length
+        totalOutstanding: totalOutstanding, senderName: settings.senderName, invoiceCount: invoices.length,
+        executive: distinctJoin_(invoices.map(function (i) { return i.executive; })),
+        unit: distinctJoin_(invoices.map(function (i) { return i.unit; }))
       });
       var result = sendCustomerEmail_({
         to: email, subject: rendered.subject, body: rendered.body,

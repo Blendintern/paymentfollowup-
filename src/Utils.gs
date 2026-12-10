@@ -5,8 +5,8 @@
 
 /**
  * Parses a number that may be formatted with Indian digit grouping
- * (e.g. "17,81,800") or may already be a plain JS number (typical when the
- * cell is formatted as a number rather than text). Returns 0 for blanks.
+ * (e.g. "2,60,780.000") or may already be a plain JS number (typical when
+ * the cell is formatted as a number rather than text). Returns 0 for blanks.
  */
 function parseIndianNumber(value) {
   if (value === '' || value === null || value === undefined) return 0;
@@ -25,12 +25,24 @@ function isValidEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
 }
 
-/** Normalizes a cell value that should be a Date into a Date object, or null. */
+/**
+ * Normalizes a cell value that should be a Date into a Date object, or null.
+ * Handles both a real Sheets Date (common once pasted into a date-formatted
+ * column) and a raw "DD-MM-YYYY" string exactly as Streamline exports it —
+ * JS's own Date parser would misread "31-08-2026" as month 31 and fail, or
+ * silently read it US-style, so the DD-MM-YYYY form is matched explicitly.
+ */
 function toDateOrNull(value) {
   if (!value) return null;
   if (value instanceof Date) return value;
-  var d = new Date(value);
-  return isNaN(d.getTime()) ? null : d;
+  var s = String(value).trim();
+  var m = s.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
+  if (m) {
+    var d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  var generic = new Date(s);
+  return isNaN(generic.getTime()) ? null : generic;
 }
 
 /** Whole days between two dates, ignoring time-of-day. */
@@ -47,7 +59,7 @@ function formatDate(date) {
 }
 
 function formatMoney(amount) {
-  // en-IN locale gives the 2-2-3 Indian digit grouping (e.g. 17,81,800).
+  // en-IN locale gives the 2-2-3 Indian digit grouping (e.g. 2,60,780).
   return Number(amount || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
 }
 
@@ -82,10 +94,12 @@ function readSettings() {
   }
   return {
     teamEmail: out[SETTINGS_KEYS.TEAM_EMAIL],
+    escalationEmail: out[SETTINGS_KEYS.ESCALATION_EMAIL],
     sendTime: out[SETTINGS_KEYS.SEND_TIME] || '09:00',
     stage1Threshold: Number(out[SETTINGS_KEYS.STAGE1_THRESHOLD]) || 1,
-    stage2Threshold: Number(out[SETTINGS_KEYS.STAGE2_THRESHOLD]) || 7,
+    stage2Threshold: Number(out[SETTINGS_KEYS.STAGE2_THRESHOLD]) || 4,
     stage3Threshold: Number(out[SETTINGS_KEYS.STAGE3_THRESHOLD]) || 15,
+    highValueThreshold: Number(out[SETTINGS_KEYS.HIGH_VALUE_THRESHOLD]) || 200000,
     repeatIntervalDays: Number(out[SETTINGS_KEYS.REPEAT_INTERVAL]) || 7,
     testMode: String(out[SETTINGS_KEYS.TEST_MODE]).toUpperCase() === 'TRUE',
     dryRun: String(out[SETTINGS_KEYS.DRY_RUN]).toUpperCase() === 'TRUE',
@@ -98,4 +112,19 @@ function getOrCreateSheet_(name) {
   var sheet = ss.getSheetByName(name);
   if (!sheet) sheet = ss.insertSheet(name);
   return sheet;
+}
+
+/**
+ * Reads the Exclusions tab into a Set of trimmed account/invoice identifiers
+ * so callers can do an O(1) lookup per invoice row.
+ */
+function readExclusionSet_() {
+  var sheet = getOrCreateSheet_(SHEET.EXCLUSIONS);
+  var rows = readSheetAsObjects(sheet);
+  var set = {};
+  rows.forEach(function (r) {
+    var key = String(r['Account or Invoice No'] || '').trim();
+    if (key) set[key] = true;
+  });
+  return set;
 }
